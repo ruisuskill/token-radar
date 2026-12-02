@@ -1,10 +1,7 @@
-// Token Radar's dashboard (radar-7). It reads window.RADAR (written beside dashboard/ by main.ts)
-// and renders the ranked board, a filterable table and a per-protocol detail drawer carrying the
-// fitted model's own figures: implied value, its conformal interval, the fitted 12-month launch
-// odds and the protocol's farm verdict and plan. No network: every byte it shows is in data.js.
-// And the page recomputes: parity.js re-derives every row's implied value from the fitted model
-// in the browser, and the cover prints how many rows come back identical — the code proves the
-// numbers it prints instead of asking the reader to trust board.json.
+// Token Radar's dashboard (radar-8): reads window.RADAR and renders the ranked board, a
+// filterable table and a per-protocol detail drawer. No network: every byte it shows is in
+// data.js. parity.js re-derives every row's implied value in the browser and the cover prints
+// the match count — the code proves the numbers it prints instead of asking for trust.
 (function () {
   'use strict';
 
@@ -15,7 +12,7 @@
     ? window.TokenRadarParity.parityCheck(DATA)
     : { total: DATA.rows.length, matched: 0, mismatched: DATA.rows.map(function (r) { return r.slug; }) };
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, watchlistOnly: false };
+  var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, watchlistOnly: false, pins: [] };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -137,7 +134,7 @@
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The board ranks all ' + DATA.board_size + ' pre-token protocols the snapshot lets the radar rank — the watchlist plus ' + DATA.early_size + ' more — and accounts for the other ' + (a.filed - a.ranked) + ' of the ' + a.filed + ' filed protocols below. Implied value comes from a regression fit on the ' + m.train_size + ' protocols in this snapshot that already trade, with an honest, kind-calibrated interval around every row and a rank range across the fitted variants: the range is wide because launched tokens land far from any line. Launch odds are fitted from the peers\u2019 own record, and every row carries a farm verdict netted to the dollar and priced per hour, with the smallest deposit that turns it FARM and the pool share that would break it even. A model, not a promise.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The board ranks all ' + DATA.board_size + ' pre-token protocols the snapshot lets the radar rank — the watchlist plus ' + DATA.early_size + ' more — and accounts for the other ' + (a.filed - a.ranked) + ' of the ' + a.filed + ' filed protocols below. Implied value comes from a regression fit on the ' + m.train_size + ' protocols in this snapshot that already trade, with an honest, kind-calibrated interval around every row and a rank range across the fitted variants: the range is wide because launched tokens land far from any line. Launch odds are fitted from the peers\u2019 own record, and every row carries a farm verdict netted to the dollar and priced per hour, with the smallest deposit that turns it FARM and the pool share that would break it even. Every row\u2019s detail view names its three nearest priced peers, predicted with the same fitted coefficients — median absolute log error ' + m.nearest_peer_median_abs_log_error.toFixed(2) + ' (about x' + Math.exp(m.nearest_peer_median_abs_log_error).toFixed(2) + '). A model, not a promise.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.integrity.watchlist_covered })),
@@ -196,12 +193,76 @@
         el('div', { class: 'kpi' }, el('span', { text: 'Launch clock calibration error (10 bands)' }), el('b', { text: c.validation.mean_abs_calibration_error.toFixed(3) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Robust FARM rows (FARM even if assumptions halve)' }), el('b', { text: DATA.integrity.robust_farm + ' of ' + DATA.integrity.verdict_counts.FARM + ' FARM' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Best farm $/hour (FARM rows)' }), el('b', { text: fmtEv(bestPerHour) + '/hr' })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Nearest-peer error (median |log|)' }), el('b', { text: m.nearest_peer_median_abs_log_error.toFixed(2) + ' (about x' + Math.exp(m.nearest_peer_median_abs_log_error).toFixed(2) + ')' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Terms tested, held-out four ways' }), el('b', { text: String(v.terms.length) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Kinds with their own 80% interval' }), el('b', { text: String(m.conformal_kinds_calibrated) })),
         el('div', { class: 'kpi' }, el('span', { text: 'Terms kept' }), el('b', { text: v.kept_terms.join(', ') || 'none' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Terms dropped by the held-out tests' }), el('b', { text: v.dropped_terms.length + ' of ' + v.terms.length + ' tested' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Bootstrap median value move (' + m.bootstrap.resamples + ' refits)' }), el('b', { text: '±' + Math.round((Math.exp(m.bootstrap.median_sd_log) - 1) * 100) + '%' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Rows whose value moves >±25% across refits' }), el('b', { text: String(m.bootstrap.rows_value_moves_over_25pct) + ' of ' + DATA.board_size }))
+      )
+    );
+  }
+
+  // The whole board as a CSV, generated in the browser from the same data this page renders:
+  // no network, no server, and it works from a file:// open of the dashboard.
+  function exportCsv() {
+    var q = function (v) {
+      var s = String(v === null || v === undefined ? '' : v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    var lines = ['rank,name,category,tvl_usd,implied_value_usd,interval_low_usd,interval_high_usd,odds_12m,verdict,ev_per_hour_usd,breakeven_deposit_usd'];
+    DATA.rows.forEach(function (r) {
+      lines.push([r.rank, r.name, r.category, r.tvl_usd, r.implied_value_usd, r.implied_low_usd, r.implied_high_usd, r.launch_odds_12m, r.verdict, r.expected_value_per_hour_usd, r.breakeven_deposit_usd].map(q).join(','));
+    });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    a.download = 'token-radar-board.csv';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  function togglePin(slug) {
+    var i = state.pins.indexOf(slug);
+    if (i >= 0) state.pins.splice(i, 1);
+    else { if (state.pins.length >= 2) state.pins.shift(); state.pins.push(slug); }
+    render();
+  }
+  function planFirst(r) {
+    return r.farm_steps.slice(0, 2).map(function (s) { return s.split(' Cost: ')[0]; }).join(' ');
+  }
+  function compareSection() {
+    if (state.pins.length < 2) {
+      return el('section', { class: 'panel model' },
+        el('h2', { text: 'Compare' }),
+        el('p', { class: 'sub', text: 'Pin one more row to see the two side by side.' })
+      );
+    }
+    var a = DATA.rows.filter(function (r) { return r.slug === state.pins[0]; })[0];
+    var b = DATA.rows.filter(function (r) { return r.slug === state.pins[1]; })[0];
+    if (!a || !b) return null;
+    var fields = [
+      ['Rank', function (r) { return String(r.rank); }],
+      ['Category', function (r) { return r.category || 'Other'; }],
+      ['TVL', function (r) { return fmtUsd(r.tvl_usd); }],
+      ['Implied value', function (r) { return fmtUsd(r.implied_value_usd) + ' (' + fmtUsd(r.implied_low_usd) + ' – ' + fmtUsd(r.implied_high_usd) + ')'; }],
+      ['Rank range', function (r) { return r.rank_low + '–' + r.rank_high; }],
+      ['12-month launch odds', function (r) { return fmtProb(r.launch_odds_12m); }],
+      ['Verdict', function (r) { return r.verdict; }],
+      ['Expected value / hour', function (r) { return fmtEv(r.expected_value_per_hour_usd) + '/hr'; }],
+      ['Break-even deposit', function (r) { return fmtUsd(r.breakeven_deposit_usd); }],
+      ['Robust FARM', function (r) { return r.robust_farm ? 'yes' : 'no'; }],
+      ['Farm plan', function (r) { return planFirst(r); }],
+    ];
+    return el('section', { class: 'panel model' },
+      el('h2', { text: 'Compare' }),
+      el('div', { class: 'table-wrap' },
+        el('table', { class: 'tiers' },
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: '' }), el('th', { scope: 'col', text: a.name }), el('th', { scope: 'col', text: b.name }))),
+          el('tbody', null, fields.map(function (f) {
+            return el('tr', null, el('th', { scope: 'row', text: f[0] }), el('td', { class: 'num', text: f[1](a) }), el('td', { class: 'num', text: f[1](b) }));
+          }))
+        )
       )
     );
   }
@@ -225,6 +286,7 @@
       el('div', { class: 'field' }, el('label', { for: 'category', text: 'Category' }), select),
       el('div', { class: 'field check' }, el('label', { for: 'watchlist', text: 'Watchlist only' }), watch),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
+      el('div', { class: 'field' }, el('button', { class: 'button', type: 'button', text: 'Export CSV', onclick: exportCsv })),
       el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
     );
   }
@@ -262,7 +324,8 @@
         el('td', { class: 'num', text: String(r.rank) }),
         el('td', null, el('div', { class: 'name' },
           el('b', { text: r.name }),
-          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') + (r.watchlist ? ' · watchlist' : ' · early') })
+          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') + (r.watchlist ? ' · watchlist' : ' · early') }),
+          el('button', { class: 'button pin', type: 'button', text: state.pins.indexOf(r.slug) >= 0 ? 'Unpin' : 'Pin to compare', onclick: function (e) { e.stopPropagation(); togglePin(r.slug); } })
         )),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
@@ -338,7 +401,7 @@
       return ' + ' + m.extra_coefficients[label].toFixed(2) + ' x ' + label;
     }).join('');
     var extraLines = v.extra_tests.map(function (e) {
-      return e.label + ': leave-one-out ' + e.loo_rmse.toFixed(2) + ' (x' + e.loo_multiple_vs_flat.toFixed(2) + ' vs flat), walk-forward ' + (e.walk_forward_rmse === null ? 'n/a' : e.walk_forward_rmse.toFixed(2) + ' (x' + e.walk_forward_multiple_vs_flat.toFixed(2) + ' vs flat)') + ' — not adopted: ' + e.reason + '.';
+      return e.label + ': leave-one-out ' + e.loo_rmse.toFixed(2) + ' (x' + e.loo_multiple_vs_flat.toFixed(2) + ' vs flat), walk-forward ' + (e.walk_forward_rmse === null ? 'n/a' : e.walk_forward_rmse.toFixed(2) + ' (x' + e.walk_forward_multiple_vs_flat.toFixed(2) + ' vs flat)') + ' — ' + (e.adopted ? 'adopted: ' : 'not adopted: ') + e.reason + '.';
     }).join('\n');
     var ageShape = c.odds_by_age.map(function (o) { return o.age_years + 'y ' + Math.round(o.odds_12m * 100) + '%'; }).join(', ');
     var clockTerm = function (label) { return c.validation.terms.filter(function (t) { return t.term === label; })[0]; };
@@ -353,7 +416,7 @@
       ),
       el('p', { class: 'sub', text: 'Every term of that formula had to earn its place, tested held-out four ways. Terms were chosen by greedy forward selection on leave-one-out error, starting from the log-TVL slope: a term joins only if it improves the held-out error. Kept: ' + (v.kept_terms.join(', ') || 'none') + '. Dropped: ' + (v.dropped_terms.join(', ') || 'none') + ' — each made the held-out error worse, so it is out of the model, not hidden in it.' }),
       el('div', { class: 'formula' }, termLines),
-      el('p', { class: 'sub', text: 'Two whole-fit alternatives were tested the same way and not adopted:' }),
+      el('p', { class: 'sub', text: 'Three whole-fit alternatives were tested the same way and not adopted:' }),
       el('div', { class: 'formula' }, extraLines),
       el('p', { class: 'sub', text: 'Placebo: log-TVL shuffled among the ' + m.train_size + ' training rows (seed ' + m.placebo.seed + ') and refit — leave-one-out x' + m.placebo.multiple_vs_flat.toFixed(2) + ' vs flat. Shuffled size carries no signal, so a model that found one there would be fitting noise.' }),
       el('p', { class: 'sub', text: 'Proof, not assertion: this page re-derives every row\u2019s implied value from the fitted coefficients in your browser (parity.js, the same formula as lib/model.ts) and the cover prints the match count — ' + PARITY.matched + ' of ' + PARITY.total + ' rows recompute identically. The build fails if any row disagrees, so a printed number the code cannot reproduce never ships.' }),
@@ -385,7 +448,8 @@
       row('Excluded — versioned pools (a release of another protocol)', a.excluded_versioned, null),
       row('Excluded — wrapped / bridged products', a.excluded_wrapped_bridged, 'official bridges and wrapped representations of another asset'),
       row('Excluded — staking receipts', a.excluded_staking_receipt, 'receipts for another chain\u2019s staked asset'),
-      a.watchlist_carveout > 0 ? el('p', { class: 'sub', text: 'Carve-out: ' + a.watchlist_carveout + ' watchlist protocol' + (a.watchlist_carveout === 1 ? '' : 's') + ' fall in an excluded category but are still ranked — the watchlist is the floor, and coverage of all ' + DATA.watchlist_size + ' is the gate.' }) : null
+      a.watchlist_carveout > 0 ? el('p', { class: 'sub', text: 'Carve-out: ' + a.watchlist_carveout + ' watchlist protocol' + (a.watchlist_carveout === 1 ? '' : 's') + ' fall in an excluded category but are still ranked — the watchlist is the floor, and coverage of all ' + DATA.watchlist_size + ' is the gate.' }) : null,
+      el('p', { class: 'sub', text: 'Reconciled: ' + a.ranked + ' ranked + ' + a.training_set + ' training + ' + a.token_no_mcap + ' tokenised, no market cap + ' + (a.excluded_cex + a.excluded_versioned + a.excluded_wrapped_bridged + a.excluded_staking_receipt) + ' excluded = ' + a.filed + ' filed, each counted once. None of the four excluded kinds is a standalone protocol that could launch its own token; the 288 already have a token on record.' })
     );
   }
 
@@ -424,6 +488,28 @@
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the fitted regression in the panel below the board scores this row from its TVL alone — the other seven candidate terms did not survive the held-out tests, so they are out of the model. The interval is the conformal range from the training residuals. The rank range is the row\u2019s lowest and highest rank across the eight fitted variants the board tested (the kept model plus each single-term addition): the top rows barely move, the middle of the board does. The bootstrap range is a different question, and its answer is 0 for every row: the kept model is slope-only with a positive slope, so its rank is the TVL rank in every resample — resampling the training set moves this row\u2019s value by ±' + Math.round((Math.exp(row.boot_sd_log) - 1) * 100) + '%, not its order. The rank uncertainty is the variant range above; the bootstrap spread is how far the value itself could move. This is an estimate, not a price.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Nearest priced peers' }),
+      el('p', { class: 'sub', text: 'The three priced protocols closest in log TVL, predicted with the same coefficients as the board. A ratio far from 1x is a row the line misses.' }),
+      el('table', { class: 'tiers' },
+        el('thead', null, el('tr', null,
+          el('th', { scope: 'col', text: 'Peer' }),
+          el('th', { scope: 'col', text: 'TVL' }),
+          el('th', { scope: 'col', text: 'Actual' }),
+          el('th', { scope: 'col', text: 'Predicted' }),
+          el('th', { scope: 'col', text: 'Ratio' })
+        )),
+        el('tbody', null, (row.nearest_peers || []).map(function (p) {
+          return el('tr', null,
+            el('td', null, el('b', { text: p.name })),
+            el('td', { class: 'num', text: fmtUsd(p.tvl_usd) }),
+            el('td', { class: 'num', text: fmtUsd(p.mcap_usd) }),
+            el('td', { class: 'num', text: fmtUsd(p.predicted_mcap_usd) }),
+            el('td', { class: 'num', text: (p.predicted_mcap_usd / p.mcap_usd).toFixed(2) + 'x' })
+          );
+        }))
+      )
+    ));
+    dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm verdict: ' + row.verdict }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Expected value at the planned deposit' }), el('b', { class: 'num', text: fmtEv(row.expected_value_usd) })),
@@ -431,6 +517,7 @@
         el('div', null, el('span', { text: 'Active minutes in the plan (the hold is waiting, not work)' }), el('b', { class: 'num', text: String(row.work_minutes) + ' min' })),
         el('div', null, el('span', { text: 'Planned deposit' }), el('b', { class: 'num', text: fmtUsd(row.plan_capital_usd) })),
         el('div', null, el('span', { text: 'Farm cost (gas, whole plan)' }), el('b', { class: 'num', text: fmtUsd(row.farm_cost_usd) })),
+        el('div', null, el('span', { text: 'On-chain transactions in the plan (whole plan)' }), el('b', { class: 'num', text: String(row.farm_tx_total) + ' tx' })),
         el('div', null, el('span', { text: 'Break-even deposit' }), el('b', { class: 'num', text: fmtUsd(row.breakeven_deposit_usd) })),
         el('div', null, el('span', { text: 'Break-even community-pool share (at the planned deposit)' }), el('b', { class: 'num', text: fmtShare(row.breakeven_pool_share) })),
         el('div', null, el('span', { text: 'Smallest deposit that turns this row FARM' }), el('b', { class: 'num', text: row.smallest_farm_deposit_usd === null ? 'none up to $5,000' : fmtUsd(row.smallest_farm_deposit_usd) })),
@@ -473,7 +560,7 @@
       )
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
-      el('h3', { text: 'Farm plan' }),
+      el('h3', { text: 'Farm plan — ' + row.farm_steps.length + ' steps, ' + row.farm_tx_total + ' transactions' }),
       el('ol', { class: 'steps' }, row.farm_steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         var action = at >= 0 ? s.slice(0, at) : s;
@@ -497,6 +584,7 @@
     shell.appendChild(kpiStrip());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
+    if (state.tab === 'pre-token' && state.pins.length > 0) shell.appendChild(compareSection());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
     if (state.tab === 'pre-token') shell.appendChild(auditPanel());
     app.appendChild(shell);

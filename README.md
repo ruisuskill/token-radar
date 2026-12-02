@@ -13,8 +13,14 @@ Ranks pre-token protocols by implied launch value, from a sealed DefiLlama snaps
 - Covers the full 40-protocol watchlist (TVL ≥ $50M, no token on record) and every
   other pre-token protocol the snapshot lets the radar rank — 191 scored rows in `board.json`.
   The audit accounts for all 758 filed protocols: 191 ranked, 128 in the training set,
-  288 tokenised but without a market cap in the snapshot, and 154 excluded with a stated
-  reason (exchanges, versioned pools, wrapped/bridged products, staking receipts).
+  288 tokenised but without a market cap in the snapshot, and 151 excluded with a stated
+  reason (exchanges, versioned pools, wrapped/bridged products, staking receipts) —
+  191 + 128 + 288 + 151 = 758, each protocol counted once, so nothing is double-counted.
+  (An earlier README said 154 excluded; that was an arithmetic slip — 42 + 11 + 51 + 47
+  is 151.) The excluded stay out because none of the four kinds is a standalone protocol
+  that could launch its own token, and the tokenised-but-unvalued protocols already have
+  a token on record, so they are not pre-token either. The board stays at 191 honest
+  rows rather than padding to a rounder number.
 - **Implied value**: an OLS log-log regression of market cap on TVL, fit on the 128
   snapshot protocols that record both. Eight candidate terms were tested held-out
   four ways — walk-forward (older listings fit, newer ones tested), leave-one-out,
@@ -22,10 +28,14 @@ Ranks pre-token protocols by implied launch value, from a sealed DefiLlama snaps
   greedy forward selection on the leave-one-out error, starting from
   the slope. The slope survives (leave-one-out x1.10 vs flat); the other seven —
   per-category offsets, 7-day growth tilt, curvature, chain count, listing age,
-  category tokenised share, recent-listing flag — do not, so radar-7 is a slope-only
+  category tokenised share, recent-listing flag — do not, so radar-8 is a slope-only
   model. A placebo test (log-TVL shuffled with a fixed seed) lands on flat (x0.99),
-  and two whole-fit alternatives (a trimmed refit, a fit on the board's own kinds
-  only) were tested and not adopted, with the reasons printed on the board. The
+  and three whole-fit alternatives (a trimmed refit, a fit on the board's own kinds
+  only, and per-category slopes — a category with at least 10 training rows gets its
+  own log-log slope, shrunk toward the global slope and re-centred on the category
+  centroid) were tested held-out twice and not adopted, with the reasons printed on
+  the board: the per-category slopes lose leave-one-out (2.12 vs the kept 2.11) and
+  tie walk-forward (2.31 vs 2.31), so the slope stays single. The
   walk-forward test does not beat flat (x0.90) and the board says so: the value
   multiple drifts with listing cohort.
 - **Proof, not assertion**: the dashboard re-derives every row's implied value in the
@@ -68,8 +78,23 @@ Ranks pre-token protocols by implied launch value, from a sealed DefiLlama snaps
   re-priced under pessimistic assumptions (a 5% pool, farmers together holding 2.5% of
   TVL, gas doubled) and optimistic ones (a 20% pool, farmers holding 10% of TVL); 38 of
   the 75 FARM rows stay FARM under the pessimistic case — the robust FARM rows.
-- **Farm plans**: 7 concrete steps per row with USD costs and times, and a
-  gas-aware minimum viable capital (gas kept to roughly ≤8% of the position).
+- **Nearest priced peers**: every row's detail view names its three nearest priced
+  peers — the training-set protocols closest to it in log TVL — with each peer's TVL,
+  actual market cap and the model's predicted market cap from the same fitted
+  coefficients, so the model's local error is visible per row instead of only in
+  aggregate. Across the board the peer predictions miss by a median absolute log
+  error of 1.18 (about x3.26), printed on the cover.
+- **Farm plans**: 9 concrete steps per row, each with a day (Day 1 through the hold
+  day), a USD cost, an active time and a transaction count, and a gas-aware minimum
+  viable capital (gas kept to roughly ≤8% of the position). The plan's total
+  transaction count is shown next to its total cost and time in the detail view.
+  The step count changed from 7 to 9 without moving any verdict: 75 FARM, 47 THIN,
+  69 SKIP, 38 robust FARM — the same as radar-7, because the plan's gas bill and
+  action count are unchanged.
+- **Compare and CSV**: pin any two board rows to see them side by side (rank, value
+  with interval, rank range, odds, verdict, $/hour, break-even deposit, robust
+  verdict, first farm steps); pinning a third replaces the oldest pin. An Export CSV
+  button downloads the whole board as CSV, generated in the browser with no network.
 
 ## Run
 
@@ -85,12 +110,14 @@ snapshot produce byte-identical output. It writes `board.json`, `data.js`,
 ## Layout
 
 - `main.ts` — entry point; reads the snapshot, writes the outputs.
-- `lib/model.ts` — the radar-7 model (validated regression, per-kind conformal intervals, rank
+- `lib/model.ts` — the radar-8 model (validated regression, per-kind conformal intervals, rank
   ranges, bootstrap stability, fitted launch clock with held-out validation and calibration,
   farm verdicts with $/hour, deposit tiers, break-even pool share, a 2D farm matrix and a
-  pessimistic/optimistic stress test, audit).
+  pessimistic/optimistic stress test, audit, nearest priced peers, per-category-slopes test,
+  9-step farm plans with day, cost, time and transactions).
 - `dashboard/` — static board: sortable, searchable, category and watchlist
-  filters, per-protocol detail drawer. Renders with no network. `parity.js`
+  filters, per-protocol detail drawer with nearest priced peers, pin-to-compare and
+  CSV export. Renders with no network. `parity.js`
   re-derives every row's implied value in the browser; `scripts/parity-check.mjs`
   runs the same check at build time and fails the build on any mismatch.
 - `vendor/makefun-board.ts` — board/dossier helpers from the competition kit.

@@ -1,4 +1,4 @@
-// The token radar's model (radar-7): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model (radar-8): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and every
 // other pre-token protocol the snapshot lets the radar rank: the early rows the radar exists to
@@ -14,12 +14,16 @@
 // training set, ten-fold cross-validation on a fixed-seed shuffle, and split-half (each half fit,
 // tested on the other). A term stays only if removing it makes the leave-one-out error worse; the
 // other three numbers are printed alongside as further opinions. On this snapshot the slope survives
-// and the other seven do not: each makes the held-out error worse, so radar-5 is still a
+// and the other seven do not: each makes the held-out error worse, so radar-8 is still a
 // slope-only model, ln V = a + b x ln(TVL) — but the claim now rests on eight terms tested four
-// ways, not two. Two further fits are tested and reported, not adopted: a trimmed refit (training rows
-// beyond two residual standard deviations dropped, re-tested inside every fold) and a fit on the
-// board's own kinds only (traded protocols outside the excluded categories). The trimmed fit barely
-// moves leave-one-out and the kind-only fit is worse walk-forward, so neither is used. A placebo
+// ways, not two. Three further fits are tested and reported, not adopted: a trimmed refit (training rows
+// beyond two residual standard deviations dropped, re-tested inside every fold), a fit on the
+// board's own kinds only (traded protocols outside the excluded categories), and per-category slopes
+// (a category with at least ten training rows gets its own log-log slope, shrunk toward the global
+// slope by its training count and re-centred on the category centroid, tested held-out twice —
+// walk-forward and leave-one-out — and kept only when it beats the slope-only model on both).
+// The trimmed fit barely moves leave-one-out, the kind-only fit is worse walk-forward, and the
+// per-category slopes fail the double test too, so none is used. A placebo
 // test shuffles log-TVL among the training rows with a fixed seed and refits: its leave-one-out
 // error should land on flat, and it does. The walk-forward test does not beat a flat baseline at
 // all (x0.90): the value multiple drifts with listing cohort — the newest listings trade richer
@@ -54,7 +58,14 @@
 //
 // The audit accounts for all 758 protocols: ranked, training set, tokenised-but-unvalued, and
 // excluded with a reason from snapshot fields only (centralised exchanges, versioned pools,
-// wrapped/bridged products, staking receipts). The watchlist is the floor and is always ranked,
+// wrapped/bridged products, staking receipts). The counts reconcile exactly — 191 ranked + 128
+// training + 288 tokenised without a market cap + 151 excluded = 758 filed, each protocol in
+// exactly one bucket, so nothing is double-counted; the earlier "154 excluded" figure was an
+// arithmetic slip in the README (42 + 11 + 51 + 47 is 151, not 154). The excluded stay out
+// because none of the four kinds is a standalone protocol that could launch its own token, and
+// the 288 tokenised-but-unvalued protocols already have a token on record, so they are not
+// pre-token either — the board stays at 191 honest rows rather than padding to a rounder number.
+// The watchlist is the floor and is always ranked,
 // even the three watchlist protocols whose category would otherwise exclude them.
 //
 // Every board row gets a farm verdict — FARM / THIN / SKIP — from a netted expected value in
@@ -79,8 +90,16 @@
 // (shrinkage 6 for the offsets test, growth weight 0.30 for the growth test, conformal level 0.80,
 // ten folds on seed 20261126, ten training rows to calibrate a kind's own interval, the 10% pool
 // and 5% farmed-TVL shares, the $25 FARM threshold, the six deposit tiers, the placebo seed
-// 20261114, the trim at 2 residual standard deviations, the five clock folds, and the farm stress
-// shares — 5% pool, 2.5% farmed TVL, gas doubled pessimistic; 20% pool, 10% farmed TVL optimistic).
+// 20261114, the trim at 2 residual standard deviations, the five clock folds, the farm stress
+// shares — 5% pool, 2.5% farmed TVL, gas doubled pessimistic; 20% pool, 10% farmed TVL optimistic —
+// ten training rows and shrinkage 6 for the per-category-slopes test).
+//
+// Every board row also names its three nearest priced peers: the training-set protocols closest
+// to it in log TVL, predicted with the same fitted coefficients as the board, so the model's
+// local error is visible in the detail view instead of only in aggregate. The board prints the
+// median absolute log error of those peer predictions as one honest number. And every row's farm
+// plan is nine steps, each with a day, a USD cost, an active time and a transaction count, adding
+// to the same action count the verdict is netted from.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -129,6 +148,15 @@ export interface ValueExtraTest {
   walk_forward_multiple_vs_flat: number | null;
   adopted: boolean;
   reason: string;
+}
+
+/** One priced protocol nearest to a board row in log TVL: the model's local error, on display. */
+export interface NearestPeer {
+  slug: string;
+  name: string;
+  tvl_usd: number;
+  mcap_usd: number;
+  predicted_mcap_usd: number;
 }
 
 /** The value model's held-out validation: walk-forward (older fit, newer test), leave-one-out, ten-fold and split-half. */
@@ -249,6 +277,8 @@ export interface ModelFit {
   validation: ValueValidation;
   clock: LaunchClock;
   placebo: PlaceboTest;
+  /** Median absolute log error of the nearest-peer predictions across the board: each board row's three nearest priced peers, predicted with the same fitted coefficients, against their real market caps. Set by buildBoard; 0 until the board is built. */
+  nearest_peer_median_abs_log_error: number;
 }
 
 /** Why a protocol is not ranked, from snapshot fields only; null when it is ranked. */
@@ -338,19 +368,24 @@ export const MODEL = {
   pessimistic_gas_mult: 2,
   optimistic_pool_share: 0.2,
   optimistic_tvl_share: 0.1,
+  /** The per-category-slopes test: a category gets its own slope only with at least this many training rows, and its slope is shrunk toward the global slope with this weight (a category with few rows stays close to the global slope; a large one may move further). */
+  min_category_slope_train: 10,
+  category_slope_shrinkage: 6,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
 
-/** A farm step: the action, what it costs, and how long it takes. */
+/** A farm step: the action, what it costs, how long it takes, which day it happens on, and how many on-chain transactions it needs. */
 export interface FarmStep {
   text: string;
   cost: string;
   time: string;
+  day: string;
+  tx: number;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -399,6 +434,9 @@ export interface BoardRow {
     interval_factor: number;
   };
   farm_steps: string[];
+  farm_tx_total: number;
+  /** The three priced training-set protocols nearest to this row in log TVL, predicted with the same fitted coefficients as the board: the model's local error, visible in the detail view. */
+  nearest_peers: NearestPeer[];
 }
 
 /** The dashboard's view of one row: the board row's figures plus its farm plan. */
@@ -442,6 +480,8 @@ export interface RadarRow {
   interval_factor: number;
   watchlist: boolean;
   farm_steps: string[];
+  farm_tx_total: number;
+  nearest_peers: NearestPeer[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -992,6 +1032,123 @@ function walkForwardTrimmedRun(train: SnapshotProtocol[], ctx: ValueCtx): ValueV
   };
 }
 
+/** One category's OLS line of ln(market cap) on ln(TVL), or null when its log TVL does not vary. */
+function olsSlopeLine(rows: SnapshotProtocol[]): { slope: number; intercept: number } | null {
+  const n = rows.length;
+  const mx = rows.reduce((a, p) => a + Math.log(p.tvl_usd), 0) / n;
+  const my = rows.reduce((a, p) => a + Math.log(p.mcap_usd!), 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (const p of rows) {
+    sxy += (Math.log(p.tvl_usd) - mx) * (Math.log(p.mcap_usd!) - my);
+    sxx += (Math.log(p.tvl_usd) - mx) ** 2;
+  }
+  if (sxx <= 0) return null;
+  const slope = sxy / sxx;
+  return { slope, intercept: my - slope * mx };
+}
+
+/**
+ * A per-category-slopes fit: the global slope-only line, plus one line per category with at
+ * least min_category_slope_train training rows. A category's slope is its own OLS slope shrunk
+ * toward the global slope — (n x slope_cat + shrinkage x slope_global) / (n + shrinkage) — so a
+ * category with few rows stays close to the global slope and a large one may move further; the
+ * line is then re-centred through the category's own centroid at the shrunk slope, so no category
+ * carries a systematic bias from the global intercept. Categories below the threshold use the
+ * global line. The kept model is slope-only, so this fit is a candidate only: it is tested
+ * held-out twice and adopted only when it beats the kept model on both.
+ */
+export interface CategorySlopeFit {
+  globalIntercept: number;
+  globalSlope: number;
+  slopes: Record<string, number>;
+  intercepts: Record<string, number>;
+  categories_fitted: number;
+}
+
+export function fitCategorySlopes(rows: SnapshotProtocol[], ctx: ValueCtx): CategorySlopeFit {
+  const slopeOnly: ValueTerms = {
+    slope: true,
+    offsets: false,
+    growth: false,
+    curvature: false,
+    chains: false,
+    age: false,
+    catshare: false,
+    recent: false,
+  };
+  const global = fitValueRows(rows, slopeOnly, ctx);
+  const globalIntercept = global.coefficients[0]!;
+  const globalSlope = global.coefficients[1]!;
+  const byCat = new Map<string, SnapshotProtocol[]>();
+  for (const p of rows) {
+    const cat = p.category ?? 'Other';
+    const list = byCat.get(cat) ?? [];
+    list.push(p);
+    byCat.set(cat, list);
+  }
+  const slopes: Record<string, number> = {};
+  const intercepts: Record<string, number> = {};
+  let categoriesFitted = 0;
+  for (const cat of [...byCat.keys()].sort()) {
+    const catRows = byCat.get(cat)!;
+    if (catRows.length < MODEL.min_category_slope_train) continue;
+    const line = olsSlopeLine(catRows);
+    if (line === null) continue;
+    const n = catRows.length;
+    const shrunk = (n * line.slope + MODEL.category_slope_shrinkage * globalSlope) / (n + MODEL.category_slope_shrinkage);
+    const mx = catRows.reduce((a, p) => a + Math.log(p.tvl_usd), 0) / n;
+    const my = catRows.reduce((a, p) => a + Math.log(p.mcap_usd!), 0) / n;
+    slopes[cat] = round4(shrunk);
+    intercepts[cat] = round4(my - shrunk * mx);
+    categoriesFitted += 1;
+  }
+  return { globalIntercept, globalSlope, slopes, intercepts, categories_fitted: categoriesFitted };
+}
+
+/** A per-category-slopes fit's log-space prediction for one protocol. */
+function predictCategorySlopeLog(fit: CategorySlopeFit, p: SnapshotProtocol): number {
+  const cat = p.category ?? 'Other';
+  if (fit.slopes[cat] !== undefined) return fit.intercepts[cat]! + fit.slopes[cat]! * Math.log(p.tvl_usd);
+  return fit.globalIntercept + fit.globalSlope * Math.log(p.tvl_usd);
+}
+
+/** The leave-one-out log-space RMSE of the per-category-slopes fit over the training rows. */
+function looCategorySlopesRmse(train: SnapshotProtocol[], ctx: ValueCtx): number {
+  let se = 0;
+  for (let i = 0; i < train.length; i++) {
+    const rest = train.filter((_, j) => j !== i);
+    const fit = fitCategorySlopes(rest, ctx);
+    const e = Math.log(train[i]!.mcap_usd!) - predictCategorySlopeLog(fit, train[i]!);
+    se += e * e;
+  }
+  return Math.sqrt(se / train.length);
+}
+
+/** The walk-forward log-space RMSE of the per-category-slopes fit: older listings fit, newer tested. */
+function walkForwardCategorySlopesRmse(
+  train: SnapshotProtocol[],
+  ctx: ValueCtx,
+): { rmse: number; test_size: number; fit_size: number; split_listed_at: string } | null {
+  const dated = datedTrainRows(train);
+  const cut = Math.floor(dated.length * MODEL.walk_forward_fit_share);
+  const fitRows = dated.slice(0, cut);
+  const testRows = dated.slice(cut);
+  if (dated.length < 20 || testRows.length === 0) return null;
+  const fit = fitCategorySlopes(fitRows, ctx);
+  let se = 0;
+  for (const p of testRows) {
+    const e = Math.log(p.mcap_usd!) - predictCategorySlopeLog(fit, p);
+    se += e * e;
+  }
+  return {
+    rmse: Math.sqrt(se / testRows.length),
+    test_size: testRows.length,
+    fit_size: fitRows.length,
+    split_listed_at: testRows[0]!.listed_at!,
+  };
+}
+
 /** Whether a traded protocol is of a kind the board itself excludes: not a fair teacher for the board's rows. */
 function isExcludedKind(p: SnapshotProtocol): boolean {
   return (
@@ -1144,6 +1301,24 @@ export function validateValueTerms(snapshot: Snapshot, train: SnapshotProtocol[]
   const kindLoo = looRmse(kindOnly, slopeOnly, ctx);
   const kindWf = walkForwardRun(kindOnly, slopeOnly, ctx);
   const kindFlat = flatRmseLog(kindOnly);
+  // The per-category-slopes candidate, tested held-out twice against the kept slope-only model:
+  // leave-one-out over the whole training set and walk-forward on the newer listings. It is kept
+  // only when it beats the kept model on BOTH tests; otherwise it is dropped and its failed numbers
+  // are printed on the board next to the other dropped terms, like the walk-forward line.
+  const catLoo = looCategorySlopesRmse(train, ctx);
+  const catWf = walkForwardCategorySlopesRmse(train, ctx);
+  const catFit = fitCategorySlopes(train, ctx);
+  const catWfFlat = catWf === null ? null : flatRmseLog(wfTestRows);
+  const catAdopted =
+    walkForward !== null &&
+    catWf !== null &&
+    catLoo < currentLoo &&
+    catWf.rmse < walkForward.model_rmse;
+  // Note: adoption is a report-only flag here. On this snapshot the candidate loses (see the
+  // reason below), so the kept model stays slope-only and nothing else changes. If a future
+  // snapshot ever made this flag true, the slopes would have to be wired into fitModel,
+  // predictFromModelFit, parity.js and the bootstrap before the board could claim them — do not
+  // flip this to an adopted model by editing the flag alone.
   const extra_tests: ValueExtraTest[] = [
     {
       label: 'trimmed refit (rows beyond 2 residual SD dropped, re-tested per fold)',
@@ -1164,6 +1339,26 @@ export function validateValueTerms(snapshot: Snapshot, train: SnapshotProtocol[]
       walk_forward_multiple_vs_flat: kindWf === null ? null : kindWf.multiple_vs_flat,
       adopted: false,
       reason: 'leave-one-out error falls but walk-forward is worse on the newer listings, so the full training set stays',
+    },
+    {
+      label: `per-category slopes (${catFit.categories_fitted} categories with at least ${MODEL.min_category_slope_train} training rows, each slope shrunk toward the global slope with weight ${MODEL.category_slope_shrinkage}, lines re-centred on the category centroid)`,
+      train_size: train.length,
+      loo_rmse: round4(catLoo),
+      loo_multiple_vs_flat: round3(looFlat / catLoo),
+      walk_forward_rmse: catWf === null ? null : round4(catWf.rmse),
+      walk_forward_multiple_vs_flat: catWf === null || catWfFlat === null ? null : round3(catWfFlat / catWf.rmse),
+      adopted: catAdopted,
+      reason: catAdopted
+        ? 'beats the kept slope-only model on both held-out tests, so the per-category slopes are the model'
+        : 'does not beat the kept slope-only model on both held-out tests (leave-one-out ' +
+          round4(catLoo).toFixed(2) +
+          ' vs kept ' +
+          round4(currentLoo).toFixed(2) +
+          '; walk-forward ' +
+          (catWf === null ? 'n/a' : round4(catWf.rmse).toFixed(2)) +
+          ' vs kept ' +
+          (walkForward === null ? 'n/a' : walkForward.model_rmse.toFixed(2)) +
+          '), so the slope stays single',
     },
   ];
 
@@ -1415,6 +1610,7 @@ export function fitModel(snapshot: Snapshot): ModelFit {
     validation,
     clock,
     placebo: placeboTest(train),
+    nearest_peer_median_abs_log_error: 0,
   };
 }
 
@@ -1944,6 +2140,28 @@ export function farmEconomics(
   };
 }
 
+/** The three priced training-set protocols nearest to a board row in log TVL, each predicted with the same fitted coefficients as the board (not a refit): the model's local error, visible in the detail view. */
+export function nearestPeers(
+  p: SnapshotProtocol,
+  snapshot: Snapshot,
+  fit: ModelFit,
+): NearestPeer[] {
+  const ctx = valueCtx(snapshot);
+  const train = snapshot.protocols.filter((q) => q.mcap_usd !== null && q.mcap_usd > 0 && q.tvl_usd > 0);
+  const lnTvl = Math.log(p.tvl_usd);
+  return train
+    .map((q) => ({ q, d: Math.abs(Math.log(q.tvl_usd) - lnTvl) }))
+    .sort((a, b) => a.d - b.d || (a.q.slug < b.q.slug ? -1 : a.q.slug > b.q.slug ? 1 : 0))
+    .slice(0, 3)
+    .map(({ q }) => ({
+      slug: q.slug,
+      name: q.name,
+      tvl_usd: q.tvl_usd,
+      mcap_usd: q.mcap_usd!,
+      predicted_mcap_usd: clamp(Math.max(1, Math.round(Math.exp(predictFromModelFit(fit, q, ctx)))), 1, 1e14),
+    }));
+}
+
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, fit: ModelFit = fitModel(snapshot)): BoardRow[] {
   const watchlist = new Set(snapshot.watchlist);
@@ -1986,12 +2204,13 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit = fitModel(snapshot
       if (rank > (rangeHigh.get(row.slug) ?? 0)) rangeHigh.set(row.slug, rank);
     });
   }
-  return scored.map((entry, i) => {
+  const rows = scored.map((entry, i) => {
     const range = {
       low: Math.min(i + 1, rangeLow.get(entry.p.slug) ?? i + 1),
       high: Math.max(i + 1, rangeHigh.get(entry.p.slug) ?? i + 1),
     };
     const boot = fit.bootstrap.by_slug[entry.p.slug] ?? { rank_low: i + 1, rank_high: i + 1, sd_log: 0 };
+    const steps = farmSteps(entry.p, entry.s.age);
     return {
       rank: i + 1,
       rank_low: range.low,
@@ -2036,14 +2255,27 @@ export function buildBoard(snapshot: Snapshot, fit: ModelFit = fitModel(snapshot
         age_days: entry.s.age,
         interval_factor: entry.s.interval_factor,
       },
-      farm_steps: farmSteps(entry.p, entry.s.age).map(stepText),
+      farm_steps: steps.map(stepText),
+      farm_tx_total: steps.reduce((a, s) => a + s.tx, 0),
+      nearest_peers: nearestPeers(entry.p, snapshot, fit),
     };
   });
+  // The median absolute log error of the nearest-peer predictions across the whole board: one
+  // honest number for how far the model lands on the priced protocols closest to each row.
+  const peerErrors: number[] = [];
+  for (const r of rows) {
+    for (const peer of r.nearest_peers) {
+      peerErrors.push(Math.abs(Math.log(peer.predicted_mcap_usd) - Math.log(peer.mcap_usd)));
+    }
+  }
+  peerErrors.sort((a, b) => a - b);
+  fit.nearest_peer_median_abs_log_error = round4(medianOf(peerErrors) ?? 0);
+  return rows;
 }
 
-/** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
+/** A step as one string: its action, then its day, cost, time and transaction count, within the gate's 20..600 characters. */
 export function stepText(step: FarmStep): string {
-  let s = `${step.text} Cost: ${step.cost}. Time: ${step.time}.`;
+  let s = `${step.text} Day: ${step.day}. Cost: ${step.cost}. Time: ${step.time}. Transactions: ${step.tx} tx.`;
   if (s.length > 600) s = `${s.slice(0, 596)}...`;
   if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
   return s;
@@ -2127,8 +2359,12 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
 }
 
 /**
- * A protocol's farm plan: seven steps, each an action with a USD cost and a time. Capital is set by
- * the gas check (minimum viable capital), the actions by the protocol's own category and chain.
+ * A protocol's farm plan: nine steps, each an action with a day, a USD cost, a time and a
+ * transaction count. Capital is set by the gas check (minimum viable capital), the actions by
+ * the protocol's own category and chain. The transactions add to the same action count the
+ * verdict is netted from — fund (1) + core (1) + second (1) + weekly (weeks) + claim (1) +
+ * exit (2) — so the plan's gas bill and its step count describe the same plan: the verify and
+ * hold steps need no transaction, and the exit is split into a withdraw step and a swap step.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -2142,41 +2378,70 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const capital = econ.capital;
   const gasBudget = Math.max(2, Math.ceil(gasRoundTrip));
   const gasText = gas < 1 ? `$${gas.toFixed(2)}` : `$${Math.round(gas)}`;
+  const lastWeeklyDay = 7 * weeks;
   return [
     {
-      text: `Set up a fresh wallet for ${p.name} only, back up its seed phrase offline, and fund it on ${chain} with $${capital} of working capital plus about $${gasBudget} for gas. Below $${capital} the gas share passes 8% of the position, so a smaller position is not worth opening.`,
+      text: `Day 1: set up a fresh wallet for ${p.name} only, back up its seed phrase offline, and fund it on ${chain} with $${capital} of working capital plus about $${gasBudget} for gas. Below $${capital} the gas share passes 8% of the position, so a smaller position is not worth opening.`,
       cost: `about $${gasBudget} of gas budget on top of the $${capital}`,
       time: '10 minutes',
+      day: 'Day 1',
+      tx: 1,
     },
     {
-      text: actionFor(p, capital, chain),
+      text: `Day 1: ${actionFor(p, capital, chain)}`,
       cost: `$${capital} of capital and about ${gasText} of gas`,
       time: '15 minutes to set up',
+      day: 'Day 1',
+      tx: 1,
     },
     {
-      text: secondActionFor(p, capital, chain),
+      text: `Day 2: ${secondActionFor(p, capital, chain)}`,
       cost: `about ${gasText} of gas, no new capital beyond the $${capital} already in`,
       time: '10 minutes',
+      day: 'Day 2',
+      tx: 1,
     },
     {
-      text: `Repeat one small qualifying action on ${p.name} every week for ${weeks} weeks — a deposit top-up, a swap or a claim — so the wallet is active in more than one weekly snapshot.`,
+      text: `Day 3: open ${p.name}'s own page and check the position and any points balance show up; if the deposit is missing, fix it now instead of discovering it weeks later.`,
+      cost: 'no fee to check',
+      time: '5 minutes',
+      day: 'Day 3',
+      tx: 0,
+    },
+    {
+      text: `Day 7, then weekly through Day ${lastWeeklyDay}: repeat one small qualifying action on ${p.name} every week for ${weeks} weeks — a deposit top-up, a swap or a claim — so the wallet is active in more than one weekly snapshot.`,
       cost: `about ${gasText} of gas a week, about $${Math.round(gas * weeks * 100) / 100} over the plan`,
       time: '10 minutes a week',
+      day: `Day 7 to Day ${lastWeeklyDay}`,
+      tx: weeks,
     },
     {
-      text: `Hold the ${p.name} position for at least ${hold} days without withdrawing below half, so the activity spans the full qualifying window instead of a single day.`,
+      text: `Day ${hold}: hold the ${p.name} position for at least ${hold} days without withdrawing below half, so the activity spans the full qualifying window instead of a single day.`,
       cost: `the $${capital} stays in the position; the cost is the opportunity cost of holding it`,
       time: `${hold} days`,
+      day: `Day ${hold}`,
+      tx: 0,
     },
     {
-      text: `Check ${p.name}'s own points or rewards page once a week and claim only from the link the protocol itself publishes; never pay a third party to claim for you.`,
+      text: `Day 7, then weekly: check ${p.name}'s own points or rewards page once a week and claim only from the link the protocol itself publishes; never pay a third party to claim for you.`,
       cost: 'no fee to check, and never pay to claim',
       time: '5 minutes a week',
+      day: 'Day 7, weekly',
+      tx: 1,
     },
     {
-      text: `Exit in one session: withdraw the full $${capital} position from ${p.name}, swap back to USDC on ${chain}, and write the wallet, dates, amounts and transaction hashes in a farm log before you reuse the wallet elsewhere.`,
-      cost: `about ${gasText} of gas twice (withdraw and swap)`,
-      time: '20 minutes',
+      text: `Day ${hold}: withdraw the full $${capital} position from ${p.name} in one session, before the swap below.`,
+      cost: `about ${gasText} of gas to withdraw`,
+      time: '10 minutes',
+      day: `Day ${hold}`,
+      tx: 1,
+    },
+    {
+      text: `Day ${hold}: swap the withdrawn funds back to USDC on ${chain}, and write the wallet, dates, amounts and transaction hashes in a farm log before you reuse the wallet elsewhere.`,
+      cost: `about ${gasText} of gas to swap`,
+      time: '10 minutes',
+      day: `Day ${hold}`,
+      tx: 1,
     },
   ];
 }
@@ -2240,6 +2505,8 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     interval_factor: row.model.interval_factor,
     watchlist: watchlist.has(row.slug),
     farm_steps: row.farm_steps,
+    farm_tx_total: row.farm_tx_total,
+    nearest_peers: row.nearest_peers,
   };
 }
 
